@@ -1,0 +1,78 @@
+name: build-windows
+
+# Builds the clean ps2-native-recomp tools and runtime for Windows (x86_64, llvm-mingw).
+# No game ISO, ELF, generated C++, or compiled game binary is ever stored or built here.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x86_64:
+    name: windows-x86_64
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PS2_AVX2: '0' # portable across x86_64 CPUs
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache portable Windows toolchain
+        uses: actions/cache@v4
+        with:
+          path: tools/portable
+          key: portable-win-${{ hashFiles('scripts/portable.ps1') }}
+
+      - name: Cache third_party Windows libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            third_party/wgpu-native
+            third_party/sdl2
+            third_party/dxc
+          key: third-party-win-${{ hashFiles('scripts/fetch_wgpu.sh', 'scripts/fetch_sdl2.sh', 'scripts/fetch_dxc.sh') }}
+
+      - name: Setup tools and build eerecomp / vurecomp
+        shell: bash
+        run: |
+          bash --version | head -n 1
+          bash scripts/setup.sh --native-only
+
+      - name: Build ps2runtime
+        shell: bash
+        run: |
+          ROOT="$(pwd)"
+          portable="$ROOT/tools/portable"
+          if [ -f "$portable/llvm-mingw/bin/clang++.exe" ]; then
+            PATH="$portable/llvm-mingw/bin:$portable/cmake/bin:$portable/ninja:$portable/python:$PATH"
+            export PATH
+          fi
+          . scripts/cxx.sh
+          cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release "${cxx_flags[@]}"
+          ninja -C build/ci ps2runtime
+
+      - name: Stage clean artifact
+        shell: bash
+        run: |
+          mkdir -p dist-artifact/tools dist-artifact/runtime dist-artifact/third_party
+          cp -f build/tools/eerecomp.exe build/tools/vurecomp.exe dist-artifact/tools/
+          cp -f build/ci/libps2runtime.a dist-artifact/runtime/
+          [ -f third_party/sdl2/bin/SDL2.dll ] && cp -f third_party/sdl2/bin/SDL2.dll dist-artifact/third_party/ || true
+          [ -f third_party/dxc/dxcompiler.dll ] && cp -f third_party/dxc/dxcompiler.dll dist-artifact/third_party/ || true
+          [ -f third_party/dxc/dxil.dll ] && cp -f third_party/dxc/dxil.dll dist-artifact/third_party/ || true
+          ls -laR dist-artifact
+
+      - name: Upload Windows tools artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps2-native-recomp-windows-x86_64
+          path: dist-artifact/
+          retention-days: 30
